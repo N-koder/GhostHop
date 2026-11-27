@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { orderStore } from '@/lib/order-store';
 import { getRealShiftStatus } from '@/lib/sideshift';
 
+export const preferredRegion = 'fra1';
+export const dynamic = 'force-dynamic';
+
 export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }

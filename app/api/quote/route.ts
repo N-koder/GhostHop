@@ -3,6 +3,9 @@ import { fetchLivePair, SIDESHIFT_MAP } from '@/lib/sideshift';
 import { SUPPORTED_CURRENCIES } from '@/lib/currencies';
 import { calculateSwapQuote } from '@/lib/rates';
 
+export const preferredRegion = 'fra1';
+export const dynamic = 'force-dynamic';
+
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const from = (searchParams.get('from') || 'btc').toLowerCase();

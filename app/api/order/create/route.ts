@@ -5,6 +5,9 @@ import { createRealShift } from '@/lib/sideshift';
 import { validateCryptoAddress } from '@/lib/validate-address';
 import { SwapOrder } from '@/types/swap';
 
+export const preferredRegion = 'fra1';
+export const dynamic = 'force-dynamic';
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
