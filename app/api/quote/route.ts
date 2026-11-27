@@ -15,16 +15,55 @@ export async function GET(request: NextRequest) {
   const privacy = searchParams.get('privacy') === 'true';
   const delay = parseInt(searchParams.get('delay') || '0', 10);
 
-  // 1. Validation: Prevent same currency swap
-  if (from === to) {
-    logger.error('QUOTE', `Identical currencies requested (${from} -> ${to})`);
+  // 1. Validation: Positive amount
+  const amount = parseFloat(amountStr);
+  if (isNaN(amount) || amount <= 0) {
+    logger.error('QUOTE', `Invalid amount provided: "${amountStr}"`);
     return NextResponse.json(
-      { error: 'Source and destination assets cannot be identical' },
+      { error: 'Deposit amount must be a positive number greater than 0' },
       { status: 400 }
     );
   }
 
-  // 2. Validation: Prevent bogus currencies
+  // 2. Same-Currency Privacy Cleaning Mode
+  if (from === to) {
+    if (!privacy) {
+      return NextResponse.json(
+        { error: `Direct swap of ${from.toUpperCase()} to ${to.toUpperCase()} is redundant. Turn on Enhanced Privacy to clean and decouple your wallet.` },
+        { status: 400 }
+      );
+    }
+
+    // Two-hop airlock spread (entry gas + exit gas + liquidity fee = 1.25%)
+    const feePercent = 1.25;
+    const netRate = 1 - feePercent / 100;
+    const settleAmount = amount * netRate;
+
+    logger.quote(from, to, amount, parseFloat(netRate.toFixed(4)), parseFloat(settleAmount.toFixed(6)));
+
+    return NextResponse.json({
+      fromAsset: from,
+      toAsset: to,
+      depositAmount: amount,
+      settleAmount: parseFloat(settleAmount.toFixed(6)),
+      rate: parseFloat(netRate.toFixed(4)),
+      minAmount: 0.01,
+      maxAmount: 100,
+      minerFee: 0.0005,
+      serviceFeePercent: feePercent,
+      isPrivacyEnhanced: true,
+      isAirlockCleaning: true,
+      routingPath: [
+        `${from.toUpperCase()} (Source Wallet)`,
+        'ɱ Stealth Liquidity Airlock',
+        `${to.toUpperCase()} (Clean Fresh Wallet)`
+      ],
+      estimatedDurationMinutes: 12 + delay,
+      expiresInSeconds: 600,
+    });
+  }
+
+  // 3. Validation: Prevent bogus currencies
   const isFromValid = SUPPORTED_CURRENCIES.some(c => c.id === from) || SIDESHIFT_MAP[from];
   const isToValid = SUPPORTED_CURRENCIES.some(c => c.id === to) || SIDESHIFT_MAP[to];
 
@@ -32,16 +71,6 @@ export async function GET(request: NextRequest) {
     logger.error('QUOTE', `Unsupported pair (${from} -> ${to})`);
     return NextResponse.json(
       { error: `Unsupported currency pair: ${from} to ${to}` },
-      { status: 400 }
-    );
-  }
-
-  // 3. Validation: Positive amount
-  const amount = parseFloat(amountStr);
-  if (isNaN(amount) || amount <= 0) {
-    logger.error('QUOTE', `Invalid amount provided: "${amountStr}"`);
-    return NextResponse.json(
-      { error: 'Deposit amount must be a positive number greater than 0' },
       { status: 400 }
     );
   }
