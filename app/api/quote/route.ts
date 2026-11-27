@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchLivePair, SIDESHIFT_MAP } from '@/lib/sideshift';
+import { fetchStealthEstimate, STEALTHEX_MAP } from '@/lib/stealthex';
 import { SUPPORTED_CURRENCIES } from '@/lib/currencies';
 import { calculateSwapQuote } from '@/lib/rates';
 import { logger } from '@/lib/logger';
@@ -34,8 +35,8 @@ export async function GET(request: NextRequest) {
   }
 
   // 3. Validation: Prevent bogus currencies
-  const isFromValid = SUPPORTED_CURRENCIES.some(c => c.id === from) || SIDESHIFT_MAP[from];
-  const isToValid = SUPPORTED_CURRENCIES.some(c => c.id === to) || SIDESHIFT_MAP[to];
+  const isFromValid = SUPPORTED_CURRENCIES.some(c => c.id === from) || SIDESHIFT_MAP[from] || STEALTHEX_MAP[from];
+  const isToValid = SUPPORTED_CURRENCIES.some(c => c.id === to) || SIDESHIFT_MAP[to] || STEALTHEX_MAP[to];
 
   if (!isFromValid || !isToValid) {
     logger.error('QUOTE', `Unsupported pair (${from} -> ${to})`);
@@ -45,10 +46,42 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const feePercent = privacy ? 0.75 : 0.35;
+
+  // Try StealthEX directly if pair involves Monero (XMR)
+  if (from === 'xmr' || to === 'xmr') {
+    try {
+      const stealthQuote = await fetchStealthEstimate(from, to, amount);
+      const netRate = stealthQuote.rate * (1 - feePercent / 100);
+      const netSettle = amount * netRate;
+
+      logger.quote(from, to, amount, parseFloat(netRate.toFixed(6)), parseFloat(netSettle.toFixed(6)));
+
+      return NextResponse.json({
+        fromAsset: from,
+        toAsset: to,
+        depositAmount: amount,
+        settleAmount: parseFloat(netSettle.toFixed(6)),
+        rate: parseFloat(netRate.toFixed(6)),
+        minAmount: 0.05,
+        maxAmount: 200,
+        minerFee: 0.0001,
+        serviceFeePercent: feePercent,
+        isPrivacyEnhanced: privacy,
+        routingPath: [from.toUpperCase(), 'StealthEX Privacy Pool', to.toUpperCase()],
+        estimatedDurationMinutes: privacy ? 15 + delay : 5,
+        expiresInSeconds: 600,
+        provider: 'StealthEX',
+      });
+    } catch (err: any) {
+      logger.error('STEALTHEX_QUOTE_FALLBACK', err.message);
+    }
+  }
+
+  // Default: Try SideShift first
   try {
     const pair = await fetchLivePair(from, to);
     const rate = parseFloat(pair.rate);
-    const feePercent = privacy ? 0.75 : 0.35;
     const netRate = rate * (1 - feePercent / 100);
     const settleAmount = amount * netRate;
 
@@ -70,10 +103,37 @@ export async function GET(request: NextRequest) {
         : [from.toUpperCase(), to.toUpperCase()],
       estimatedDurationMinutes: privacy ? 15 + delay : 3,
       expiresInSeconds: 600,
+      provider: 'SideShift',
     });
-  } catch (err: any) {
-    logger.error('QUOTE_API_FALLBACK', err.message);
-    const fallback = calculateSwapQuote(from, to, amount, privacy, delay);
-    return NextResponse.json(fallback);
+  } catch (sideShiftErr: any) {
+    // Secondary: Try StealthEX fallback
+    try {
+      const stealthQuote = await fetchStealthEstimate(from, to, amount);
+      const netRate = stealthQuote.rate * (1 - feePercent / 100);
+      const netSettle = amount * netRate;
+
+      logger.quote(from, to, amount, parseFloat(netRate.toFixed(6)), parseFloat(netSettle.toFixed(6)));
+
+      return NextResponse.json({
+        fromAsset: from,
+        toAsset: to,
+        depositAmount: amount,
+        settleAmount: parseFloat(netSettle.toFixed(6)),
+        rate: parseFloat(netRate.toFixed(6)),
+        minAmount: 0.01,
+        maxAmount: 1000,
+        minerFee: 0.0001,
+        serviceFeePercent: feePercent,
+        isPrivacyEnhanced: privacy,
+        routingPath: [from.toUpperCase(), 'StealthEX Liquidity', to.toUpperCase()],
+        estimatedDurationMinutes: privacy ? 15 + delay : 5,
+        expiresInSeconds: 600,
+        provider: 'StealthEX',
+      });
+    } catch (stealthErr: any) {
+      logger.error('QUOTE_API_FALLBACK', `${sideShiftErr.message} | ${stealthErr.message}`);
+      const fallback = calculateSwapQuote(from, to, amount, privacy, delay);
+      return NextResponse.json(fallback);
+    }
   }
 }

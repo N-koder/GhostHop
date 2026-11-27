@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { orderStore } from '@/lib/order-store';
 import { SUPPORTED_CURRENCIES } from '@/lib/currencies';
 import { createRealShift, AFFILIATE_ID } from '@/lib/sideshift';
+import { createStealthExchange } from '@/lib/stealthex';
 import { validateCryptoAddress } from '@/lib/validate-address';
 import { logger } from '@/lib/logger';
 import { SwapOrder } from '@/types/swap';
@@ -22,11 +23,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid currency pair' }, { status: 400 });
     }
 
-    // STRICT SAFETY GUARD: Do NOT allow same-coin / same-network swaps on single provider
-    // SideShift requires swapping across different assets or networks
     if (fromAssetId === toAssetId) {
       return NextResponse.json(
-        { error: `Same coin swap (${fromAsset.symbol} to ${toAsset.symbol}) is currently not supported on a single network. Please select two different assets (e.g. LTC to SOL, or USDT to BTC).` },
+        { error: `Same coin swap (${fromAsset.symbol} to ${toAsset.symbol}) cannot be traded on single orderbook. Please select two different assets (e.g. LTC to SOL, or USDT to BTC).` },
         { status: 400 }
       );
     }
@@ -44,26 +43,68 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Deposit amount must be a positive number' }, { status: 400 });
     }
 
-    // Call SideShift Real Production API ONLY
-    let shiftData: any;
-    try {
-      shiftData = await createRealShift({
-        fromId: fromAssetId,
-        toId: toAssetId,
-        recipientAddress: recipientAddress.trim(),
-        refundAddress: refundAddress?.trim(),
-      });
-    } catch (apiErr: any) {
-      logger.error('SIDESHIFT_API_CALL', apiErr.message, { fromAssetId, toAssetId });
-      return NextResponse.json(
-        { error: `Liquidity venue error: ${apiErr.message}` },
-        { status: 400 }
-      );
-    }
+    let orderId: string;
+    let depositAddress: string;
+    let settleAmount: number;
+    let activeProvider: 'SideShift' | 'StealthEX' = 'SideShift';
 
-    const orderId = shiftData.id;
-    const depositAddress = shiftData.depositAddress;
-    const settleAmount = parseFloat((amt * (shiftData.rate || 1)).toFixed(6));
+    // Route Monero (XMR) directly through StealthEX (since SideShift doesn't list XMR)
+    if (fromAssetId === 'xmr' || toAssetId === 'xmr') {
+      try {
+        const stealthOrder = await createStealthExchange({
+          fromId: fromAssetId,
+          toId: toAssetId,
+          amount: amt,
+          recipientAddress: recipientAddress.trim(),
+          refundAddress: refundAddress?.trim(),
+        });
+
+        orderId = stealthOrder.id;
+        depositAddress = stealthOrder.depositAddress;
+        settleAmount = stealthOrder.settleAmount;
+        activeProvider = 'StealthEX';
+      } catch (err: any) {
+        logger.error('STEALTHEX_ORDER_FAIL', err.message);
+        return NextResponse.json({ error: `StealthEX liquidity error: ${err.message}` }, { status: 400 });
+      }
+    } else {
+      // Default: Route through SideShift
+      try {
+        const shiftData = await createRealShift({
+          fromId: fromAssetId,
+          toId: toAssetId,
+          recipientAddress: recipientAddress.trim(),
+          refundAddress: refundAddress?.trim(),
+        });
+
+        orderId = shiftData.id;
+        depositAddress = shiftData.depositAddress;
+        settleAmount = parseFloat((amt * (shiftData.rate || 1)).toFixed(6));
+        activeProvider = 'SideShift';
+      } catch (sideShiftErr: any) {
+        // Fallback to StealthEX if SideShift fails
+        logger.error('SIDESHIFT_FAIL_FALLBACK_STEALTHEX', sideShiftErr.message);
+        try {
+          const stealthOrder = await createStealthExchange({
+            fromId: fromAssetId,
+            toId: toAssetId,
+            amount: amt,
+            recipientAddress: recipientAddress.trim(),
+            refundAddress: refundAddress?.trim(),
+          });
+
+          orderId = stealthOrder.id;
+          depositAddress = stealthOrder.depositAddress;
+          settleAmount = stealthOrder.settleAmount;
+          activeProvider = 'StealthEX';
+        } catch (stealthErr: any) {
+          return NextResponse.json(
+            { error: `Liquidity venue error: ${sideShiftErr.message}` },
+            { status: 400 }
+          );
+        }
+      }
+    }
 
     logger.orderCreated(
       orderId,
@@ -72,19 +113,19 @@ export async function POST(request: NextRequest) {
       amt,
       depositAddress,
       recipientAddress,
-      AFFILIATE_ID
+      `${activeProvider} (Affiliate active)`
     );
 
     const hops = isPrivacyEnhanced
       ? [
           {
             hopNumber: 1,
-            description: `Deposit ${fromAsset.symbol} to real liquidity channel (${fromAsset.networkName})`,
+            description: `Deposit ${fromAsset.symbol} on ${fromAsset.networkName}`,
             status: 'active' as const,
           },
           {
             hopNumber: 2,
-            description: `Airlock de-correlation delay (${delayMinutes || 0}m) & liquidity bridge`,
+            description: `Airlock de-correlation delay (${delayMinutes || 0}m) & ${activeProvider} bridge`,
             status: 'pending' as const,
           },
           {
@@ -106,7 +147,7 @@ export async function POST(request: NextRequest) {
           },
         ];
 
-    const order: SwapOrder = {
+    const order: SwapOrder & { provider?: string } = {
       orderId,
       createdAt: Date.now(),
       fromAsset,
@@ -117,14 +158,12 @@ export async function POST(request: NextRequest) {
       recipientAddress,
       refundAddress,
       status: 'PENDING_DEPOSIT',
-      statusMessage: `Deposit channel ready. Send ${fromAsset.symbol} to the deposit address below.`,
+      statusMessage: `Real deposit channel created via ${activeProvider}. Send ${fromAsset.symbol} to the deposit address below.`,
       isPrivacyEnhanced: !!isPrivacyEnhanced,
       privacyDelayMinutes: delayMinutes || 0,
       hops,
       timeRemainingSeconds: 1800,
-      sideShiftId: shiftData.id,
-      depositMin: shiftData.depositMin,
-      depositMax: shiftData.depositMax,
+      provider: activeProvider,
     };
 
     orderStore.createOrder(order);
