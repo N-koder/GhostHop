@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { orderStore } from '@/lib/order-store';
 import { SUPPORTED_CURRENCIES } from '@/lib/currencies';
-import { createRealShift } from '@/lib/sideshift';
+import { createRealShift, AFFILIATE_ID } from '@/lib/sideshift';
 import { validateCryptoAddress } from '@/lib/validate-address';
+import { logger } from '@/lib/logger';
 import { SwapOrder } from '@/types/swap';
 
 export const preferredRegion = 'fra1';
@@ -17,21 +18,25 @@ export async function POST(request: NextRequest) {
     const toAsset = SUPPORTED_CURRENCIES.find((c) => c.id === toAssetId);
 
     if (!fromAsset || !toAsset) {
+      logger.error('ORDER_CREATE', `Invalid pair: ${fromAssetId} -> ${toAssetId}`);
       return NextResponse.json({ error: 'Invalid currency pair' }, { status: 400 });
     }
 
     if (fromAssetId === toAssetId) {
+      logger.error('ORDER_CREATE', 'Same currency swap attempted');
       return NextResponse.json({ error: 'Source and destination cannot be identical' }, { status: 400 });
     }
 
     // Precise address format validation
     const addressValidation = validateCryptoAddress(recipientAddress, toAsset.network);
     if (!addressValidation.isValid) {
+      logger.error('ORDER_CREATE', `Address validation failed: ${addressValidation.error}`, { recipientAddress, network: toAsset.network });
       return NextResponse.json({ error: addressValidation.error || 'Invalid recipient address' }, { status: 400 });
     }
 
     const amt = parseFloat(depositAmount);
     if (isNaN(amt) || amt <= 0) {
+      logger.error('ORDER_CREATE', `Invalid deposit amount: ${depositAmount}`);
       return NextResponse.json({ error: 'Deposit amount must be a positive number' }, { status: 400 });
     }
 
@@ -45,6 +50,7 @@ export async function POST(request: NextRequest) {
         refundAddress: refundAddress?.trim(),
       });
     } catch (apiErr: any) {
+      logger.error('SIDESHIFT_API_CALL', apiErr.message, { fromAssetId, toAssetId });
       return NextResponse.json(
         { error: `Liquidity venue error: ${apiErr.message}` },
         { status: 400 }
@@ -53,6 +59,17 @@ export async function POST(request: NextRequest) {
 
     const orderId = shiftData.id;
     const depositAddress = shiftData.depositAddress;
+
+    // Log successful real order creation for Vercel Dashboard
+    logger.orderCreated(
+      orderId,
+      fromAsset.symbol,
+      toAsset.symbol,
+      amt,
+      depositAddress,
+      recipientAddress,
+      AFFILIATE_ID
+    );
 
     const hops = isPrivacyEnhanced
       ? [
@@ -110,6 +127,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(order);
   } catch (err: any) {
+    logger.error('ORDER_CREATE_FATAL', err.message);
     return NextResponse.json({ error: err.message || 'Internal error' }, { status: 500 });
   }
 }

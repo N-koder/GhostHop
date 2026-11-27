@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { orderStore } from '@/lib/order-store';
 import { getRealShiftStatus } from '@/lib/sideshift';
+import { logger } from '@/lib/logger';
 
 export const preferredRegion = 'fra1';
 export const dynamic = 'force-dynamic';
@@ -13,6 +14,7 @@ export async function GET(
   const order = orderStore.getOrder(orderId);
 
   if (!order) {
+    logger.error('ORDER_STATUS', `Order #${orderId} not found or expired`);
     return NextResponse.json({ error: 'Order not found or purged' }, { status: 404 });
   }
 
@@ -20,7 +22,8 @@ export async function GET(
   try {
     const liveShift = await getRealShiftStatus(orderId);
     if (liveShift) {
-      // Map SideShift statuses: 'waiting', 'pending', 'processing', 'settling', 'settled', 'refund'
+      const prevStatus = order.status;
+
       if (liveShift.status === 'waiting') {
         order.status = 'PENDING_DEPOSIT';
         order.statusMessage = 'Awaiting real blockchain deposit on the network...';
@@ -30,21 +33,33 @@ export async function GET(
         order.hops[0].status = 'completed';
         if (order.hops[1]) order.hops[1].status = 'active';
         if (liveShift.depositHash) order.depositTxHash = liveShift.depositHash;
+
+        if (prevStatus !== 'DEPOSIT_CONFIRMING') {
+          logger.statusChange(orderId, 'DEPOSIT_CONFIRMING', 'Deposit detected on blockchain', liveShift.depositHash);
+        }
       } else if (liveShift.status === 'processing' || liveShift.status === 'settling') {
         order.status = order.isPrivacyEnhanced ? 'PRIVACY_HOP_IN_PROGRESS' : 'PAYOUT_BROADCASTING';
         order.statusMessage = 'Exchange in progress. Routing liquidity to your destination...';
         if (order.hops[1]) order.hops[1].status = 'active';
         if (liveShift.depositHash) order.depositTxHash = liveShift.depositHash;
+
+        if (prevStatus !== order.status) {
+          logger.statusChange(orderId, order.status, 'Swapping liquidity', liveShift.depositHash);
+        }
       } else if (liveShift.status === 'settled') {
         order.status = 'COMPLETED';
         order.statusMessage = 'Exchange complete! Real payout broadcasted to your wallet.';
         order.hops.forEach((h) => (h.status = 'completed'));
         if (liveShift.settleHash) order.payoutTxHash = liveShift.settleHash;
         if (liveShift.settleAmount) order.settleAmount = parseFloat(liveShift.settleAmount);
+
+        if (prevStatus !== 'COMPLETED') {
+          logger.orderCompleted(orderId, liveShift.settleHash, parseFloat(liveShift.settleAmount), liveShift.settleCoin);
+        }
       }
     }
-  } catch (err) {
-    console.error('Failed to poll real SideShift status:', err);
+  } catch (err: any) {
+    logger.error('STATUS_POLL_ERROR', err.message, { orderId });
   }
 
   return NextResponse.json(order);
@@ -57,6 +72,10 @@ export async function DELETE(
 ) {
   const orderId = params.id;
   const deleted = orderStore.purgeOrder(orderId);
+
+  if (deleted) {
+    logger.purge(orderId);
+  }
 
   return NextResponse.json({
     success: deleted,

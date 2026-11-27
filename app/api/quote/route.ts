@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { fetchLivePair, SIDESHIFT_MAP } from '@/lib/sideshift';
 import { SUPPORTED_CURRENCIES } from '@/lib/currencies';
 import { calculateSwapQuote } from '@/lib/rates';
+import { logger } from '@/lib/logger';
 
 export const preferredRegion = 'fra1';
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,7 @@ export async function GET(request: NextRequest) {
 
   // 1. Validation: Prevent same currency swap
   if (from === to) {
+    logger.error('QUOTE', `Identical currencies requested (${from} -> ${to})`);
     return NextResponse.json(
       { error: 'Source and destination assets cannot be identical' },
       { status: 400 }
@@ -27,6 +29,7 @@ export async function GET(request: NextRequest) {
   const isToValid = SUPPORTED_CURRENCIES.some(c => c.id === to) || SIDESHIFT_MAP[to];
 
   if (!isFromValid || !isToValid) {
+    logger.error('QUOTE', `Unsupported pair (${from} -> ${to})`);
     return NextResponse.json(
       { error: `Unsupported currency pair: ${from} to ${to}` },
       { status: 400 }
@@ -36,6 +39,7 @@ export async function GET(request: NextRequest) {
   // 3. Validation: Positive amount
   const amount = parseFloat(amountStr);
   if (isNaN(amount) || amount <= 0) {
+    logger.error('QUOTE', `Invalid amount provided: "${amountStr}"`);
     return NextResponse.json(
       { error: 'Deposit amount must be a positive number greater than 0' },
       { status: 400 }
@@ -43,12 +47,13 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    // Attempt to fetch real market quote directly from SideShift live API
     const pair = await fetchLivePair(from, to);
     const rate = parseFloat(pair.rate);
     const feePercent = privacy ? 0.75 : 0.35;
     const netRate = rate * (1 - feePercent / 100);
     const settleAmount = amount * netRate;
+
+    logger.quote(from, to, amount, parseFloat(netRate.toFixed(6)), parseFloat(settleAmount.toFixed(6)));
 
     return NextResponse.json({
       fromAsset: from,
@@ -68,7 +73,7 @@ export async function GET(request: NextRequest) {
       expiresInSeconds: 600,
     });
   } catch (err: any) {
-    console.warn('Falling back to internal quote engine:', err.message);
+    logger.error('QUOTE_API_FALLBACK', err.message);
     const fallback = calculateSwapQuote(from, to, amount, privacy, delay);
     return NextResponse.json(fallback);
   }
