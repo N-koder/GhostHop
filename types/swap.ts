@@ -31,6 +31,9 @@ export interface SwapQuote {
   minerFee: number;
   serviceFeePercent: number;
   isPrivacyEnhanced: boolean;
+  isAirlockCleaning?: boolean;
+  minAmount?: number;
+  maxAmount?: number;
   routingPath: string[]; // e.g., ['BTC', 'XMR (Stealth)', 'ETH']
   estimatedDurationMinutes: number;
   expiresInSeconds: number;
@@ -60,4 +63,7 @@ export interface SwapOrder {
   payoutTxHash?: string;
   timeRemainingSeconds: number;
   purgeScheduledAt?: number;
+  sideShiftId?: string;
+  depositMin?: string;
+  depositMax?: string;
 }
