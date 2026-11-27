@@ -1,0 +1,72 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { fetchLivePair, SIDESHIFT_MAP } from '@/lib/sideshift';
+import { SUPPORTED_CURRENCIES } from '@/lib/currencies';
+import { calculateSwapQuote } from '@/lib/rates';
+
+export async function GET(request: NextRequest) {
+  const searchParams = request.nextUrl.searchParams;
+  const from = (searchParams.get('from') || 'btc').toLowerCase();
+  const to = (searchParams.get('to') || 'eth').toLowerCase();
+  const amountStr = searchParams.get('amount') || '0.1';
+  const privacy = searchParams.get('privacy') === 'true';
+  const delay = parseInt(searchParams.get('delay') || '0', 10);
+
+  // 1. Validation: Prevent same currency swap
+  if (from === to) {
+    return NextResponse.json(
+      { error: 'Source and destination assets cannot be identical' },
+      { status: 400 }
+    );
+  }
+
+  // 2. Validation: Prevent bogus currencies
+  const isFromValid = SUPPORTED_CURRENCIES.some(c => c.id === from) || SIDESHIFT_MAP[from];
+  const isToValid = SUPPORTED_CURRENCIES.some(c => c.id === to) || SIDESHIFT_MAP[to];
+
+  if (!isFromValid || !isToValid) {
+    return NextResponse.json(
+      { error: `Unsupported currency pair: ${from} to ${to}` },
+      { status: 400 }
+    );
+  }
+
+  // 3. Validation: Positive amount
+  const amount = parseFloat(amountStr);
+  if (isNaN(amount) || amount <= 0) {
+    return NextResponse.json(
+      { error: 'Deposit amount must be a positive number greater than 0' },
+      { status: 400 }
+    );
+  }
+
+  try {
+    // Attempt to fetch real market quote directly from SideShift live API
+    const pair = await fetchLivePair(from, to);
+    const rate = parseFloat(pair.rate);
+    const feePercent = privacy ? 0.75 : 0.35;
+    const netRate = rate * (1 - feePercent / 100);
+    const settleAmount = amount * netRate;
+
+    return NextResponse.json({
+      fromAsset: from,
+      toAsset: to,
+      depositAmount: amount,
+      settleAmount: parseFloat(settleAmount.toFixed(6)),
+      rate: parseFloat(netRate.toFixed(6)),
+      minAmount: parseFloat(pair.min),
+      maxAmount: parseFloat(pair.max),
+      minerFee: 0.0001,
+      serviceFeePercent: feePercent,
+      isPrivacyEnhanced: privacy,
+      routingPath: privacy 
+        ? [from.toUpperCase(), 'Decoy Multi-Hop Relay', to.toUpperCase()]
+        : [from.toUpperCase(), to.toUpperCase()],
+      estimatedDurationMinutes: privacy ? 15 + delay : 3,
+      expiresInSeconds: 600,
+    });
+  } catch (err: any) {
+    console.warn('Falling back to internal quote engine:', err.message);
+    const fallback = calculateSwapQuote(from, to, amount, privacy, delay);
+    return NextResponse.json(fallback);
+  }
+}
