@@ -14,7 +14,8 @@ import {
   ChevronDown, 
   Sparkles,
   Lock,
-  ArrowRight
+  ArrowRight,
+  Info
 } from 'lucide-react';
 
 interface SwapWidgetProps {
@@ -31,7 +32,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
   
   // Privacy Engine Controls
   const [isPrivacyEnhanced, setIsPrivacyEnhanced] = useState<boolean>(true);
-  const [privacyDelay, setPrivacyDelay] = useState<number>(15); // minutes: 0, 15, 30, 60, 180
+  const [privacyDelay, setPrivacyDelay] = useState<number>(15);
 
   // Modals & States
   const [modalType, setModalType] = useState<'from' | 'to' | null>(null);
@@ -40,9 +41,18 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
+  const isSamePair = fromCurrency.id === toCurrency.id;
+
   // Fetch live quote when parameters change
   useEffect(() => {
     let isCurrent = true;
+
+    if (isSamePair) {
+      setQuote(null);
+      setLoadingQuote(false);
+      return;
+    }
+
     const fetchQuote = async () => {
       const amt = parseFloat(depositAmount);
       if (isNaN(amt) || amt <= 0) {
@@ -57,8 +67,13 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
         );
         const data = await res.json();
         if (isCurrent) {
-          setQuote(data);
-          setErrorMessage('');
+          if (res.ok) {
+            setQuote(data);
+            setErrorMessage('');
+          } else {
+            setQuote(null);
+            setErrorMessage(data.error || 'Failed to fetch quote');
+          }
         }
       } catch (err) {
         console.error('Failed to fetch quote:', err);
@@ -72,7 +87,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
       isCurrent = false;
       clearTimeout(timer);
     };
-  }, [fromCurrency.id, toCurrency.id, depositAmount, isPrivacyEnhanced, privacyDelay]);
+  }, [fromCurrency.id, toCurrency.id, depositAmount, isPrivacyEnhanced, privacyDelay, isSamePair]);
 
   // Flip currencies
   const handleSwapPairs = () => {
@@ -83,14 +98,19 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
 
   // Submit swap order
   const handleInitiateSwap = async () => {
+    if (isSamePair) {
+      setErrorMessage(`Please choose a different asset to receive (e.g. SOL, BTC, USDT). You cannot swap ${fromCurrency.symbol} for ${toCurrency.symbol}.`);
+      return;
+    }
+
     if (!recipientAddress || recipientAddress.trim().length < 8) {
       setErrorMessage(`Please enter a valid ${toCurrency.name} recipient address.`);
       return;
     }
 
     const amt = parseFloat(depositAmount);
-    if (isNaN(amt) || amt < fromCurrency.minAmount) {
-      setErrorMessage(`Minimum deposit amount is ${fromCurrency.minAmount} ${fromCurrency.symbol}.`);
+    if (isNaN(amt) || amt <= 0) {
+      setErrorMessage('Please enter a valid deposit amount.');
       return;
     }
 
@@ -143,7 +163,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
 
           <div className="flex items-center gap-1.5 text-xs text-gray-400 font-mono">
             <Zap className="w-3.5 h-3.5 text-accent" />
-            <span>Avg ~2.8s</span>
+            <span>Avg ~1.5m</span>
           </div>
         </div>
 
@@ -151,7 +171,13 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
         <div className="space-y-1.5 mb-2">
           <label className="text-xs text-gray-400 font-medium flex justify-between">
             <span>You Send</span>
-            <span>Min: {fromCurrency.minAmount} {fromCurrency.symbol}</span>
+            {quote?.minAmount ? (
+              <span className="font-mono text-[11px] text-gray-400">
+                Min: {quote.minAmount} {fromCurrency.symbol}
+              </span>
+            ) : (
+              <span>Min: {fromCurrency.minAmount} {fromCurrency.symbol}</span>
+            )}
           </label>
           <div className="bg-background/90 border border-cardBorder rounded-2xl p-3.5 flex items-center justify-between focus-within:border-accent/60 transition">
             <input
@@ -196,15 +222,19 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
         <div className="space-y-1.5 mb-5">
           <label className="text-xs text-gray-400 font-medium flex justify-between">
             <span>You Receive (Estimated)</span>
-            {quote && (
+            {quote && !isSamePair && (
               <span className="text-accent font-mono text-xs">
                 1 {fromCurrency.symbol} ≈ {quote.rate} {toCurrency.symbol}
               </span>
             )}
           </label>
-          <div className="bg-background/90 border border-cardBorder rounded-2xl p-3.5 flex items-center justify-between focus-within:border-accent/60 transition">
+          <div className={`bg-background/90 border rounded-2xl p-3.5 flex items-center justify-between transition ${
+            isSamePair ? 'border-amber-500/50 bg-amber-500/5' : 'border-cardBorder focus-within:border-accent/60'
+          }`}>
             <div className="text-2xl font-bold text-white w-1/2 truncate">
-              {loadingQuote ? (
+              {isSamePair ? (
+                <span className="text-amber-400 text-sm font-normal">Choose different coin</span>
+              ) : loadingQuote ? (
                 <span className="text-gray-500 animate-pulse text-lg">Calculating...</span>
               ) : (
                 quote?.settleAmount || '0.00'
@@ -228,9 +258,19 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
               </div>
             </button>
           </div>
+
+          {/* Same coin friendly warning notice */}
+          {isSamePair && (
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2 mt-2">
+              <Info className="w-4 h-4 shrink-0 text-amber-400" />
+              <span>
+                You selected <strong>{fromCurrency.symbol}</strong> for both sides. Please choose a different coin to receive (e.g. <strong>SOL, BTC, USDT, LTC</strong>).
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* THE HUSHER SPECIAL: Enhanced Privacy Shield Switch */}
+        {/* Enhanced Privacy Shield Switch */}
         <div className="mb-5 p-4 rounded-2xl bg-card border border-privacyGreen/30 relative overflow-hidden neon-glow-green/20">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -245,7 +285,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
                   </span>
                 </div>
                 <p className="text-xs text-gray-400 mt-0.5 leading-relaxed">
-                  Routes swap through an intermediate Monero (XMR RingCT) stealth hop to completely decouple deposit & recipient addresses on public blockchains.
+                  Decouples input & output addresses across independent liquidity hops and timing delays to defeat blockchain tracing.
                 </p>
               </div>
             </div>
@@ -275,7 +315,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
                 </span>
                 <ArrowRight className="w-3.5 h-3.5 text-privacyGreen" />
                 <span className="bg-orange-500/20 text-orange-400 border border-orange-500/40 px-2 py-0.5 rounded flex items-center gap-1 font-bold">
-                  ɱ XMR Stealth Hop
+                  ɱ Stealth Hop Relay
                 </span>
                 <ArrowRight className="w-3.5 h-3.5 text-privacyGreen" />
                 <span className="flex items-center gap-1">
@@ -310,9 +350,6 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
                     </button>
                   ))}
                 </div>
-                <p className="text-[11px] text-gray-500">
-                  Adds a random delay before releasing funds to defeat timestamp analysis by blockchain surveillance bots.
-                </p>
               </div>
             </div>
           )}
@@ -322,7 +359,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
         <div className="space-y-1.5 mb-4">
           <label className="text-xs text-gray-300 font-medium flex items-center justify-between">
             <span>Recipient {toCurrency.symbol} Address ({toCurrency.networkName})</span>
-            <span className="text-[11px] text-gray-500">Never saved / Zero logs</span>
+            <span className="text-[11px] text-gray-500">Zero logs</span>
           </label>
           <input
             type="text"
@@ -357,7 +394,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
         </div>
 
         {/* Error Notification */}
-        {errorMessage && (
+        {errorMessage && !isSamePair && (
           <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{errorMessage}</span>
@@ -367,10 +404,16 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
         {/* Swap Action Button */}
         <button
           onClick={handleInitiateSwap}
-          disabled={isSubmitting || loadingQuote}
-          className="w-full py-4 rounded-2xl font-bold text-black bg-gradient-to-r from-accent via-privacyGreen to-emerald-400 hover:opacity-95 active:scale-[0.99] transition shadow-lg text-base tracking-wide flex items-center justify-center gap-2 disabled:opacity-50"
+          disabled={isSubmitting || loadingQuote || isSamePair}
+          className={`w-full py-4 rounded-2xl font-bold transition shadow-lg text-base tracking-wide flex items-center justify-center gap-2 ${
+            isSamePair 
+              ? 'bg-gray-800 text-gray-400 cursor-not-allowed border border-gray-700'
+              : 'text-black bg-gradient-to-r from-accent via-privacyGreen to-emerald-400 hover:opacity-95 active:scale-[0.99]'
+          }`}
         >
-          {isSubmitting ? (
+          {isSamePair ? (
+            <span>SELECT A DIFFERENT ASSET TO RECEIVE</span>
+          ) : isSubmitting ? (
             <span className="animate-pulse">Generating Secure Deposit Channel...</span>
           ) : (
             <>
@@ -388,7 +431,7 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
           <span>•</span>
           <span>Non-Custodial</span>
           <span>•</span>
-          <span>No accounts / No cookies</span>
+          <span>Zero Logs</span>
         </div>
       </div>
 
@@ -398,8 +441,21 @@ export const SwapWidget: React.FC<SwapWidgetProps> = ({ onOrderCreated }) => {
           isOpen={true}
           onClose={() => setModalType(null)}
           onSelect={(c) => {
-            if (modalType === 'from') setFromCurrency(c);
-            else setToCurrency(c);
+            if (modalType === 'from') {
+              setFromCurrency(c);
+              // If user picks the same coin for 'from', automatically switch 'to' to an alternative
+              if (c.id === toCurrency.id) {
+                const alternative = SUPPORTED_CURRENCIES.find((curr) => curr.id !== c.id);
+                if (alternative) setToCurrency(alternative);
+              }
+            } else {
+              setToCurrency(c);
+              // If user picks the same coin for 'to', switch 'from'
+              if (c.id === fromCurrency.id) {
+                const alternative = SUPPORTED_CURRENCIES.find((curr) => curr.id !== c.id);
+                if (alternative) setFromCurrency(alternative);
+              }
+            }
           }}
           selectedCurrency={modalType === 'from' ? fromCurrency : toCurrency}
           title={modalType === 'from' ? 'Select Asset to Send' : 'Select Asset to Receive'}
